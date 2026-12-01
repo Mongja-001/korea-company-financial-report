@@ -10,6 +10,7 @@ import streamlit as st
 from streamlit.errors import StreamlitSecretNotFoundError
 
 from business_news import business_paragraphs, search_company_news
+from company_picker import company_picker
 from company_profile import company_description, load_employees
 from finance_api import ApiError, digits, find_company
 from financial_review import change_paragraphs
@@ -25,16 +26,17 @@ st.set_page_config(page_title="기업 재무 대시보드", page_icon=":material
 st.session_state.setdefault("company_report_v3", None)
 
 
-def api_keys(form_fsc_key, form_dart_key):
-    inputs = (("DATA_GO_KR_API_KEY", form_fsc_key), ("OPENDART_API_KEY", form_dart_key))
+def configured_api_keys():
+    names = ("DATA_GO_KR_API_KEY", "OPENDART_API_KEY")
     try:
-        secrets = {name: st.secrets.get(name) for name, _ in inputs}
+        secrets = {name: st.secrets.get(name) for name in names}
     except StreamlitSecretNotFoundError:
         secrets = {}
     config = dotenv_values(Path(__file__).with_name(".env"), encoding="utf-8-sig", interpolate=False)
     return tuple(
-        entered.strip() or (environ.get(name) or secrets.get(name) or config.get(name) or "").strip()
-        for name, entered in inputs
+        next((value.strip() for value in (environ.get(name), secrets.get(name), config.get(name))
+              if isinstance(value, str) and value.strip()), "")
+        for name in names
     )
 
 
@@ -363,23 +365,36 @@ def show_report(company, data, credentials):
 st.title("기업 재무 보고서", anchor=False)
 st.caption("법인등록번호로 기업을 찾아 연간 재무 실적과 사업 동향을 확인하세요.")
 
+configured_key, configured_dart_key = configured_api_keys()
+selected_company = company_picker()
+connection_status = None
 with st.form("company_search"):
-    key_col, company_col = st.columns(2)
-    key = key_col.text_input(
-        "공공데이터포털 인증키", type="password", key="fsc_key", placeholder="발급받은 인증키 입력",
-        help="배포 설정의 Secrets에 DATA_GO_KR_API_KEY를 등록했다면 비워도 됩니다.",
-    )
-    corporation = company_col.text_input("법인등록번호 (필수)", key="corporation", placeholder="13자리 숫자", max_chars=24)
+    key_col, company_col = st.columns(2) if not selected_company else (st.container(), None)
+    if configured_key:
+        key = configured_key
+        connection_status = key_col.empty()
+        connection_status.success("공공데이터포털 인증키 설정됨 · 자동 사용", icon=":material/check_circle:")
+    else:
+        key = key_col.text_input(
+            "공공데이터포털 인증키", type="password", key="fsc_key", placeholder="발급받은 인증키 입력",
+        ).strip()
+    if company_col is None:
+        corporation = selected_company
+    else:
+        corporation = company_col.text_input(
+            "법인등록번호 (필수)", key="corporation", placeholder="13자리 숫자", max_chars=24,
+        )
     business = st.text_input(
         "사업자등록번호 (선택)", key="business", placeholder="10자리 숫자",
         max_chars=24, help="입력하면 법인등록번호로 찾은 기업의 사업자등록번호와 대조합니다.",
     )
     with st.expander("종업원 3개년 · 연간 현금흐름표 조회 옵션"):
         dart_col, code_col = st.columns(2)
-        dart_key = dart_col.text_input(
-            "OpenDART 인증키 (선택)", type="password", key="dart_key",
-            help="배포 설정의 Secrets에 OPENDART_API_KEY를 등록했다면 비워도 됩니다.",
-        )
+        if configured_dart_key:
+            dart_key = configured_dart_key
+            dart_col.success("OpenDART 인증키 설정됨 · 자동 사용", icon=":material/check_circle:")
+        else:
+            dart_key = dart_col.text_input("OpenDART 인증키 (선택)", type="password", key="dart_key").strip()
         dart_code = code_col.text_input("OpenDART 기업 고유번호 (선택)", key="dart_code", max_chars=8)
         st.caption("OpenDART 인증키를 입력하면 최근 3개년 사업보고서의 종업원 수와 연간 현금흐름표를 조회합니다.")
     submitted = st.form_submit_button("보고서 생성", type="primary", icon=":material/search:", key="search_submit")
@@ -390,7 +405,6 @@ if submitted:
     st.session_state.pop("annual_cash", None)
     number = digits(corporation)
     business_number = digits(business)
-    key, dart_key = api_keys(key, dart_key)
     if not key:
         st.error("공공데이터포털 인증키를 입력해 주세요.")
     elif not re.fullmatch(r"[0-9]{13}", number):
@@ -408,6 +422,8 @@ if submitted:
         except ApiError as error:
             st.error(str(error))
         else:
+            if connection_status is not None:
+                connection_status.success("공공데이터포털 연결됨", icon=":material/check_circle:")
             with st.spinner("연간 재무정보를 조회하고 관련 기사 본문을 확인하는 중입니다."):
                 try:
                     data = cached_company_report(key, company, number, dart_key, dart_code)
@@ -417,7 +433,7 @@ if submitted:
 
 if st.session_state.company_report_v3:
     show_report(*st.session_state.company_report_v3)
-elif not submitted:
+elif not submitted and not configured_key:
     st.info("기업기본정보와 기업 재무정보 API 활용이 승인된 인증키를 입력해 주세요.")
 
 st.divider()
